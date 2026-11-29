@@ -13,8 +13,8 @@
 # =============================================================================
 set -uo pipefail
 
-# Keep date-based filenames and promotion day checks on local time.
-export TZ="${TZ:-America/Denver}"
+# Use UTC so filenames and timestamps stay consistent across timezones and DST.
+export TZ=UTC
 
 NODE="$(hostname)"
 HOME_DIR="/home/arrrghhh"

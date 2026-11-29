@@ -8,7 +8,7 @@
 # =============================================================================
 set -uo pipefail
 
-export TZ="${TZ:-America/Denver}"
+export TZ=UTC
 
 HOME_DIR="/home/arrrghhh"
 WORK_DIR="/tmp/opencode/laptop-backup"
