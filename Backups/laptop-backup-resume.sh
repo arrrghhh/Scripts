@@ -17,7 +17,8 @@ LOG_FILE="${WORK_DIR}/resume.log"
 
 mkdir -p "$WORK_DIR"
 
-gdbus monitor --system --object-path /org/freedesktop/login1 2>>"$LOG_FILE" |
+gdbus monitor --system --dest org.freedesktop.login1 \
+    --object-path /org/freedesktop/login1 2>>"$LOG_FILE" |
 while IFS= read -r line; do
     case "$line" in
         *org.freedesktop.login1.Manager.PrepareForSleep*false*)
