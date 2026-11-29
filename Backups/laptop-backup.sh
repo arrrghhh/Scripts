@@ -13,6 +13,9 @@
 # =============================================================================
 set -uo pipefail
 
+# Keep date-based filenames and promotion day checks on local time.
+export TZ="${TZ:-America/Denver}"
+
 NODE="$(hostname)"
 HOME_DIR="/home/arrrghhh"
 WORK_DIR="/tmp/opencode/laptop-backup"
@@ -148,20 +151,33 @@ rclone --config "$RCLONE_CONF" copy "$ARCHIVE_FILE" "${GDRIVE_ROOT}/daily" \
     --log-level ERROR --tpslimit 5 >>"$LOG_FILE" 2>&1 \
     || die "rclone copy to daily failed"
 
-DOW="$(date +%u)"
-DOM="$(date +%d)"
-if [ "$DOW" = "7" ]; then
-    log "Sunday — promoting to weekly"
-    rclone --config "$RCLONE_CONF" copy "$ARCHIVE_FILE" "${GDRIVE_ROOT}/weekly" \
-        --log-level ERROR --tpslimit 5 >>"$LOG_FILE" 2>&1 \
-        || die "rclone copy to weekly failed"
-fi
-if [ "$DOM" = "01" ]; then
-    log "1st of month — promoting to monthly"
-    rclone --config "$RCLONE_CONF" copy "$ARCHIVE_FILE" "${GDRIVE_ROOT}/monthly" \
-        --log-level ERROR --tpslimit 5 >>"$LOG_FILE" 2>&1 \
-        || die "rclone copy to monthly failed"
-fi
+# Promotions are based on elapsed time since the last promotion, not on the
+# weekday of the current run. A laptop that sleeps through Sunday or the 1st
+# still promotes on the next run.
+promote_if_due() {
+    local tier="$1" state_file="$2" offset="$3"
+    local last due now
+    if [ -f "$state_file" ]; then
+        last="$(cat "$state_file" 2>/dev/null || echo '')"
+        if [ -n "$last" ]; then
+            due="$(date -d "${last} ${offset}" +%s 2>/dev/null || echo 0)"
+        else
+            due=0
+        fi
+    else
+        due=0
+    fi
+    now="$(date +%s)"
+    if (( now >= due )); then
+        log "${tier} promotion due"
+        rclone --config "$RCLONE_CONF" copy "$ARCHIVE_FILE" "${GDRIVE_ROOT}/${tier}" \
+            --log-level ERROR --tpslimit 5 >>"$LOG_FILE" 2>&1 \
+            || die "rclone copy to ${tier} failed"
+        printf '%s\n' "$(date +%F)" >"$state_file"
+    fi
+}
+promote_if_due weekly   "${WORK_DIR}/.last-weekly"   "+7 days"
+promote_if_due monthly  "${WORK_DIR}/.last-monthly"  "+1 month"
 
 for tier_age in "daily:${RET_DAILY}" "weekly:${RET_WEEKLY}" "monthly:${RET_MONTHLY}"; do
     tier="${tier_age%%:*}"
@@ -173,6 +189,7 @@ done
 log "GDrive upload OK"
 
 # --- Cleanup ------------------------------------------------------------------
+printf '%s\n' "$(date +%s)" >"${WORK_DIR}/.last-success"
 find "$WORK_DIR" -maxdepth 1 -type f -name "${NODE}-config-*.txz" -mtime +1 -delete
 log "===== Laptop backup complete: ${NODE} ====="
 exit 0
