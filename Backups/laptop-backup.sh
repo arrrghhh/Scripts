@@ -19,6 +19,7 @@ export TZ=UTC
 NODE="$(hostname)"
 HOME_DIR="/home/arrrghhh"
 WORK_DIR="/tmp/opencode/laptop-backup"
+STATE_DIR="${HOME_DIR}/.local/state/laptop-backup"
 LOG_FILE="${WORK_DIR}/backup_${NODE}.log"
 
 ARCHIVE="${NODE}-config-$(date +%Y-%m-%d).txz"
@@ -37,7 +38,7 @@ RET_MONTHLY="365d"
 
 NOTIFY_SCRIPT="${HOME_DIR}/Documents/Source/Scripts/docker/notify.sh"
 
-mkdir -p "$WORK_DIR"
+mkdir -p "$WORK_DIR" "$STATE_DIR"
 exec 9>"${WORK_DIR}/.lock"
 if ! flock -n 9; then
     echo "$(date '+%F %T') - another laptop backup is running" >&2
@@ -176,8 +177,8 @@ promote_if_due() {
         printf '%s\n' "$(date +%F)" >"$state_file"
     fi
 }
-promote_if_due weekly   "${WORK_DIR}/.last-weekly"   "+7 days"
-promote_if_due monthly  "${WORK_DIR}/.last-monthly"  "+1 month"
+promote_if_due weekly   "${STATE_DIR}/last-weekly"   "+7 days"
+promote_if_due monthly  "${STATE_DIR}/last-monthly"  "+1 month"
 
 for tier_age in "daily:${RET_DAILY}" "weekly:${RET_WEEKLY}" "monthly:${RET_MONTHLY}"; do
     tier="${tier_age%%:*}"
