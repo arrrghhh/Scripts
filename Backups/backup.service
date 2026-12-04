@@ -1,8 +1,17 @@
 [Unit]
-Description=Node backup (local HDD + GDrive GFS rotation)
+Description=Daily System Backup
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/backup.sh
+ExecStart=/bin/bash /home/arrrghhh/Scripts/Backups/backup.sh
+User=root
+Group=root
+# Ensure the script doesn't slow down the rest of the server
+Nice=19
+IOSchedulingClass=2
+IOSchedulingPriority=7
+
+[Install]
+WantedBy=multi-user.target
