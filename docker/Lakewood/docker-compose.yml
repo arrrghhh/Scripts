@@ -61,6 +61,7 @@ services:
       - VERSION=docker
       - PUID=110
       - PGID=1004
+      - TZ=America/Denver
     volumes:
       - /home/arrrghhh/.plex:/config
       - "/media/tvshows/TV Shows:/data/tvshows1"
