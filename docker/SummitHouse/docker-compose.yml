@@ -253,6 +253,9 @@ services:
       SIDEKIQ_EMBEDDED: 'true'
       WEB_CONCURRENCY: '0'
       BACKGROUND_PROCESSING_CONCURRENCY: ${BACKGROUND_PROCESSING_CONCURRENCY:-2}
+      PHOTON_API_HOST: ${PHOTON_API_HOST:-photon:2322}
+      PHOTON_API_USE_HTTPS: ${PHOTON_API_USE_HTTPS:-false}
+      REVERSE_GEOCODING_RPS: ${REVERSE_GEOCODING_RPS:-16}
     logging:
       driver: "json-file"
       options:
@@ -276,3 +279,26 @@ services:
         limits:
           cpus: ${APP_CPU_LIMIT:-1.00}
           memory: ${APP_MEMORY_LIMIT:-4G}
+
+  photon:
+    image: rtuszik/photon-docker:latest
+    container_name: photon
+    environment:
+      - REGION=planet
+      - IMPORT_MODE=db
+      - UPDATE_STRATEGY=SEQUENTIAL
+      - UPDATE_INTERVAL=720h
+      - JAVA_PARAMS=-Xmx2g
+      - PUID=1000
+      - PGID=1000
+    volumes:
+      - /home/arrrghhh/.dawarich/photon_data:/photon/data
+    networks:
+      - dawarich
+    ports:
+      - "127.0.0.1:2322:2322"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 4G
