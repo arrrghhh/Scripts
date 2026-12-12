@@ -186,7 +186,7 @@ services:
     networks:
       - dawarich
     volumes:
-      - dawarich_shared:/data
+      - /home/arrrghhh/.dawarich/shared:/data
     restart: always
     healthcheck:
       test: [ "CMD", "redis-cli", "--raw", "incr", "ping" ]
@@ -200,8 +200,8 @@ services:
     shm_size: 1G
     container_name: dawarich_db
     volumes:
-      - dawarich_db_data:/var/lib/postgresql/data
-      - dawarich_shared:/var/shared
+      - /home/arrrghhh/.dawarich/db_data:/var/lib/postgresql/data
+      - /home/arrrghhh/.dawarich/shared:/var/shared
     networks:
       - dawarich
     environment:
@@ -220,10 +220,10 @@ services:
     image: freikin/dawarich:latest
     container_name: dawarich_app
     volumes:
-      - dawarich_public:/var/app/public
-      - dawarich_watched:/var/app/tmp/imports/watched
-      - dawarich_storage:/var/app/storage
-      - dawarich_db_data:/dawarich_db_data
+      - /home/arrrghhh/.dawarich/public:/var/app/public
+      - /home/arrrghhh/.dawarich/watched:/var/app/tmp/imports/watched
+      - /home/arrrghhh/.dawarich/storage:/var/app/storage
+      - /home/arrrghhh/.dawarich/db_data:/dawarich_db_data
     networks:
       - dawarich
     ports:
@@ -276,10 +276,3 @@ services:
         limits:
           cpus: ${APP_CPU_LIMIT:-1.00}
           memory: ${APP_MEMORY_LIMIT:-4G}
-
-volumes:
-  dawarich_db_data:
-  dawarich_shared:
-  dawarich_public:
-  dawarich_watched:
-  dawarich_storage:
