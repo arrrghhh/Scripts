@@ -302,3 +302,18 @@ services:
       resources:
         limits:
           memory: 4G
+
+  garmin_dawarich_sync:
+    image: marucjmar/garmin-dawarich-sync:latest
+    container_name: garmin_dawarich_sync
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - SERVER_ENABLED=true
+      - TZ=America/Denver
+      - "SYNC_CRON=0 3 * * *"
+    volumes:
+      - /home/arrrghhh/.garmin-dawarich-sync:/data
+    networks:
+      - dawarich
