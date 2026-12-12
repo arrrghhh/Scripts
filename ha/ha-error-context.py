@@ -7,9 +7,14 @@ call data, timestamps, context id) stays on the HA instance. This tool pulls tha
 evidence out and prints it in one agent-readable report.
 
 It is strictly read-only:
-  * REST: GET /api/config, GET /api/logbook/<ts> (optional)
+  * REST: GET /api/config, GET /api/logbook/<ts>
   * WebSocket: system_log/list, trace/list, trace/get, persistent_notification/get
 No service calls, no state writes, no file writes (except --out).
+
+The durable copy of a failure is written by the host-side watchdog, which logs
+the full system_log event (message + traceback) with logbook.log on every alert;
+those entries live in the recorder DB for purge_keep_days (10 by default) and are
+reported first as CAPTURED FAILURES.
 
 Typical use, from a workstation:
 
@@ -46,6 +51,8 @@ SECRET_VALUE_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.I)
 TS_LOG_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(\.\d+)?")
 DEFAULT_LOG = "~/.homeassistant/home-assistant.log"
 DEFAULT_TOKEN_DIR = "~/.config/opencode/secrets"
+CAPTURE_NAME = "Automation failure detail"
+CAPTURE_MAX_AGE = dt.timedelta(days=10)  # recorder purge_keep_days default
 
 
 # --------------------------------------------------------------------------- #
@@ -575,6 +582,53 @@ def collect_notifications(
     return out
 
 
+def fetch_logbook(api: Api, start: dt.datetime, end: dt.datetime) -> list[dict]:
+    q = urllib.parse.urlencode({"end_time": iso(end)})
+    try:
+        return api.get(f"/api/logbook/{urllib.parse.quote(iso(start))}?{q}") or []
+    except urllib.error.HTTPError as err:
+        if err.code == 404:
+            return []
+        raise
+
+
+def collect_captures(
+    api: Api,
+    since: dt.datetime,
+    until: dt.datetime,
+    item: str | None,
+    keywords: list[str],
+    item_strict: bool,
+    limit: int,
+) -> list[dict]:
+    """Durable watchdog captures: logbook.log entries written when an alert fires.
+
+    Scanned in <=24h slices so a wide --since never pulls the whole window in one
+    response. Recorder keeps them for purge_keep_days (10 by default).
+    """
+    out: list[dict] = []
+    cursor = max(since, until - CAPTURE_MAX_AGE)
+    while cursor < until:
+        chunk_end = min(cursor + dt.timedelta(hours=24), until)
+        for e in fetch_logbook(api, cursor, chunk_end):
+            if e.get("name") != CAPTURE_NAME:
+                continue
+            entity = str(e.get("entity_id") or "")
+            if item and entity.split(".")[-1] != item:
+                continue
+            message = str(e.get("message") or "")
+            # A push body is often truncated, so an item derived from the push is
+            # enough on its own; an explicit --item still honours --grep.
+            if keywords and (item_strict or not item) and not any(
+                k in message.lower() for k in keywords
+            ):
+                continue
+            out.append(e)
+        cursor = chunk_end
+    out.sort(key=lambda e: str(e.get("when") or ""), reverse=True)
+    return out[:limit]
+
+
 def collect_logbook(
     api: Api,
     since: dt.datetime,
@@ -582,15 +636,8 @@ def collect_logbook(
     keywords: list[str],
     limit: int,
 ) -> list[dict]:
-    q = urllib.parse.urlencode({"end_time": iso(until)})
-    try:
-        entries = api.get(f"/api/logbook/{urllib.parse.quote(iso(since))}?{q}")
-    except urllib.error.HTTPError as err:
-        if err.code == 404:
-            return []
-        raise
     out = []
-    for e in entries or []:
+    for e in fetch_logbook(api, since, until):
         entity = e.get("entity_id") or ""
         if entity.startswith(("automation.", "script.", "input_text.")):
             out.append(e)
@@ -625,14 +672,25 @@ def render(meta: dict, data: dict, tz: ZoneInfo, verbose: bool) -> None:
     if meta.get("notification"):
         print(f"notification: {meta['notification']}")
     print(
-        f"matched    : system_log={len(data['system_log'])}, "
+        f"matched    : captures={len(data['captures'])}, "
+        f"system_log={len(data['system_log'])}, "
         f"traces={len(data['traces'])}, logblocks={len(data['log_blocks'])}, "
         f"notifications={len(data['notifications'])}, logbook={len(data['logbook'])}"
     )
     print(
-        "note       : system_log keeps ~50 distinct entries since HA start; "
-        "traces keep stored_traces runs each (default 5); the log file is the durable copy."
+        "note       : captures are written by the watchdog and kept ~10 days (recorder); "
+        "system_log keeps ~50 entries in memory; traces keep stored_traces runs each; "
+        "the log file rotates ~daily."
     )
+
+    section("CAPTURED FAILURES (durable; written by the watchdog on each alert)")
+    if not data["captures"]:
+        print("(no captures in window; nothing alerted, or the entries aged past recorder purge)")
+    for e in data["captures"]:
+        label = e.get("entity_id") or e.get("domain") or "?"
+        print(f"\n[{stamp(to_dt(e.get('when')), tz)}] {label}")
+        for line in str(e.get("message") or "").splitlines():
+            print(f"  {line}")
 
     section("SYSTEM LOG (structured; full exception text)")
     if not data["system_log"]:
@@ -721,7 +779,15 @@ def render(meta: dict, data: dict, tz: ZoneInfo, verbose: bool) -> None:
                 print(f"    {line}")
 
     if not any(
-        data[k] for k in ("system_log", "traces", "log_blocks", "notifications", "logbook")
+        data[k]
+        for k in (
+            "captures",
+            "system_log",
+            "traces",
+            "log_blocks",
+            "notifications",
+            "logbook",
+        )
     ):
         print()
         print("No evidence found for this window/keyword. Try: --since 48h, drop --item,")
@@ -748,7 +814,7 @@ def main(argv: list[str] | None = None) -> int:
         help='phone text, e.g. "fireplace_on: Error executing script. ..." (sets item + keyword)',
     )
     parser.add_argument("--item", help="automation/script item_id, e.g. fireplace_on")
-    parser.add_argument("--grep", action="append", default=[], help="keyword (repeatable, AND-ed)")
+    parser.add_argument("--grep", action="append", default=[], help="keyword (repeatable, any match)")
     parser.add_argument("--domain", action="append", choices=["automation", "script"])
     parser.add_argument("--limit", type=int, default=8, help="max entries per section")
     parser.add_argument("--log-file", default=DEFAULT_LOG)
@@ -798,6 +864,9 @@ def main(argv: list[str] | None = None) -> int:
     log_item = item if item_strict else None
 
     data = {
+        "captures": collect_captures(
+            api, since, until, item, keywords, item_strict, args.limit
+        ),
         "system_log": system_log_matches(
             collect_system_log(api), since, until, keywords, log_item
         )[: args.limit],
