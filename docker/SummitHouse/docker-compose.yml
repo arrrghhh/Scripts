@@ -256,6 +256,7 @@ services:
       PHOTON_API_HOST: ${PHOTON_API_HOST:-photon:2322}
       PHOTON_API_USE_HTTPS: ${PHOTON_API_USE_HTTPS:-false}
       REVERSE_GEOCODING_RPS: ${REVERSE_GEOCODING_RPS:-16}
+      REVERSE_GEOCODING_CONCURRENCY: ${REVERSE_GEOCODING_CONCURRENCY:-4}
     logging:
       driver: "json-file"
       options:
