@@ -111,6 +111,7 @@ gdrive:Backups/ubuntu_backup/Rolling/<node>/monthly
 gdrive:Backups/ubuntu_backup/Rolling/<node>/HA/daily
 gdrive:Backups/ubuntu_backup/Rolling/<node>/HA/weekly
 gdrive:Backups/ubuntu_backup/Rolling/<node>/HA/monthly
+gdrive:Backups/ubuntu_backup/Rolling/<node>/containers/daily   # Dawarich, daily-only (see below)
 ```
 
 ## Migrating from v1
@@ -159,3 +160,23 @@ tar --use-compress-program=zstd -xf backup.tzst -C /
 
 Recovery copies live in three places: the local HDD (7d), GDrive tiers, and
 `cross_backups/<node>/` on the other two servers (14d).
+
+### Dawarich containers archive (summitserver)
+
+`<node>-containers-backup-<date>.txz` (in `PRIMARY_HDD/<node>/`, GDrive
+`containers/daily` only — no weekly/monthly by design, this data needs only a
+short tail — and `cross_backups/<node>/`). It contains `storage/`, `public/`
+and `shared/` (Redis) from `/home/arrrghhh/.dawarich/` plus a `dump.sql.gz`
+(`pg_dumpall`, per Dawarich's
+[Backup & Restore](https://dawarich.app/docs/self-hosting/maintenance/backup-and-restore)
+docs: app+Redis stopped, DB left running). `photon_data` (92G, re-importable)
+and `watched` (empty/optional) are deliberately **not** included, and
+`.dawarich` is excluded from the main archive. To restore: stop app+Redis,
+extract the folders over `.dawarich/{storage,public,shared}` matching the
+backup's image versions and `.env` secrets (notably `SECRET_KEY_BASE`, which
+the main backup also carries), start the DB, `pg_isready`, then
+`gunzip -c dump.sql.gz | docker exec -i dawarich_db psql --username=postgres`
+(see the official page for the `search_path` tweak), then start Redis + app.
+Before upgrading Dawarich/Postgres, take a manual containers backup — with
+daily-only retention there is no older rollback point. Test restores on an
+isolated install first; never `docker compose down -v` the live install.

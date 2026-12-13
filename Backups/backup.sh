@@ -41,6 +41,16 @@ CROSS_PATH="${PRIMARY_BASE}/cross_backups"
 
 HA_BACKUP_DIR="/home/${LOG_RUN_USER}/.homeassistant/backups"
 
+# Dawarich containers (summitserver only in practice; the containers section
+# below is guarded by [ -d ... ] checks, so other nodes skip it). Per
+# https://dawarich.app/docs/self-hosting/maintenance/backup-and-restore :
+# pg_dumpall for the database (never a copy of its live files), tar of the
+# storage/public/redis folders while app+redis are stopped.
+CONTAINER_DIR="/home/${LOG_RUN_USER}/.dawarich"
+CONTAINER_COMPOSE_DIR="/home/${LOG_RUN_USER}/Scripts/docker/SummitHouse"
+CONTAINER_DB_CONTAINER="dawarich_db"
+CONTAINER_STAGE_DIR="${LOCAL_TEMP}/dawarich_stage"
+
 # Main archive compression: gzip (.tgz) | xz (.txz) | zstd (.tzst).
 # xz is the default: same data as gzip but ~22 MB instead of ~37 MB.
 COMPRESS="xz"
@@ -53,6 +63,9 @@ GDRIVE_MONTHLY="${GDRIVE_ROOT}/monthly"
 GDRIVE_HA_DAILY="${GDRIVE_ROOT}/HA/daily"
 GDRIVE_HA_WEEKLY="${GDRIVE_ROOT}/HA/weekly"
 GDRIVE_HA_MONTHLY="${GDRIVE_ROOT}/HA/monthly"
+# Containers tier is intentionally daily-only (short retention: see the
+# containers section below) — no weekly/monthly promotion for this data.
+GDRIVE_CONT_DAILY="${GDRIVE_ROOT}/containers/daily"
 
 # Retention windows. Ages apply to the *contents* of each tier folder and map
 # to Daily x7 / Weekly x4 / Monthly x12. Age-based (not count-based) pruning
@@ -91,6 +104,7 @@ SOURCES=(
 EXCLUDE_PATTERNS=(
     "backups_local"                         # Stops recursive backup loop
     ".homeassistant"                        # Backed up separately via HA section
+    ".dawarich"                             # Dawarich containers, backed up separately below (photon_data/watched intentionally excluded there too)
     ".medusa/Logs"                          # Medusa log history
     ".medusa/cache*"                        # Medusa cache/WAL files
     ".deluge/config/supervisord.log*"       # Deluge log rotation
@@ -181,6 +195,17 @@ ARCHIVE="${NODE}-backup-${DATE}.${ARCHIVE_EXT}"
 ARCHIVE_FILE="${LOCAL_TEMP}/${ARCHIVE}"
 ARCHIVE_SRC="${ARCHIVE_FILE}"
 
+# Containers archive (Dawarich). Distinct pattern from ARCHIVE_PATTERNS so
+# main-archive pruning can never match it (and vice versa), across all
+# compression formats as above.
+CONTAINER_ARCHIVE_PATTERNS=(
+    "${NODE}-containers-backup-*.tgz" "${NODE}-containers-backup-*.txz" "${NODE}-containers-backup-*.tzst"
+)
+CONTAINER_ARCHIVE="${NODE}-containers-backup-${DATE}.${ARCHIVE_EXT}"
+CONTAINER_ARCHIVE_FILE="${LOCAL_TEMP}/${CONTAINER_ARCHIVE}"
+CONTAINER_ARCHIVE_SRC="${CONTAINER_ARCHIVE_FILE}"
+DAWARICH_STOPPED=0
+
 # The active log has a stable name; each run rotates the previous log to a
 # dated filename before appending to it, so history survives for the monthly
 # log archive.
@@ -254,7 +279,24 @@ Log: ${LOG_FILE}"
     exit 1
 }
 
-cleanup() { rm -f "$ARCHIVE_FILE"; }
+# Restart Dawarich app+redis after the containers backup stopped them.
+# Leaves DAWARICH_STOPPED=1 on failure so the EXIT trap retries it.
+restart_dawarich() {
+    [ "$DAWARICH_STOPPED" = "1" ] || return 0
+    log_msg "Restarting Dawarich containers (dawarich_redis, dawarich_app)..."
+    if (cd "$CONTAINER_COMPOSE_DIR" && docker compose start dawarich_redis dawarich_app >>"$LOG_FILE" 2>&1); then
+        DAWARICH_STOPPED=0
+        log_msg "  -> Dawarich restart OK"
+        return 0
+    fi
+    log_msg "  [FAIL] Dawarich restart failed — start manually: (cd ${CONTAINER_COMPOSE_DIR} && docker compose start dawarich_redis dawarich_app)"
+    return 1
+}
+
+cleanup() {
+    rm -f "$ARCHIVE_FILE" "$CONTAINER_ARCHIVE_FILE" "${CONTAINER_STAGE_DIR}/dump.sql.gz"
+    restart_dawarich || true
+}
 trap cleanup EXIT
 
 rclone_copy() {
@@ -470,6 +512,122 @@ if [ -d "$CROSS_PATH" ]; then
     for pattern in "${CROSS_PATTERNS[@]}"; do
         prune_local "$CROSS_PATH" "$pattern" "$RET_CROSS"
     done
+fi
+
+# --- Dawarich containers backup ---------------------------------------------
+# Official method (dawarich.app/docs/self-hosting/maintenance/backup-and-restore):
+# stop app (60s, Sidekiq returns jobs to queue) + redis, pg_dumpall with the DB
+# left running, tar storage/public/shared while stopped, restart. db_data is
+# NOT tarred (dump replaces it); photon_data (92G, re-importable) and watched
+# (optional per docs) are intentionally not backed up. The tar must NOT use
+# "${EXCLUDES[@]}" — the */.dawarich pattern in it excludes even an explicit
+# .dawarich source. Short retention by design: GDrive daily only (RET_DAILY),
+# HDD RET_LOCAL, cross-backups RET_CROSS on the receiver. No weekly/monthly.
+if [ -d "${CONTAINER_DIR}/storage" ] && [ -d "${CONTAINER_DIR}/public" ] && [ -d "${CONTAINER_DIR}/shared" ]; then
+    log_msg "Dawarich containers backup (storage/public/shared + pg_dumpall)..."
+    CONTAINER_OK=1
+    CONTAINER_SOURCE_BYTES="$(du -sb "${CONTAINER_DIR}/storage" "${CONTAINER_DIR}/public" "${CONTAINER_DIR}/shared" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+
+    if (cd "$CONTAINER_COMPOSE_DIR" && docker compose stop --timeout 60 dawarich_app >>"$LOG_FILE" 2>&1); then
+        DAWARICH_STOPPED=1    # EXIT trap restarts from here on, whatever happens
+    else
+        record_failure "could not stop dawarich_app — skipping containers backup"
+        CONTAINER_OK=0
+    fi
+    if [ "$CONTAINER_OK" = "1" ] && ! (cd "$CONTAINER_COMPOSE_DIR" && docker compose stop dawarich_redis >>"$LOG_FILE" 2>&1); then
+        record_failure "could not stop dawarich_redis — skipping containers backup"
+        CONTAINER_OK=0
+    fi
+
+    CONTAINER_DUMP_BYTES=0
+    if [ "$CONTAINER_OK" = "1" ]; then
+        mkdir -p "$CONTAINER_STAGE_DIR"
+        rm -f "${CONTAINER_STAGE_DIR}/dump.sql.gz"
+        log_msg "Dumping Dawarich database (pg_dumpall)..."
+        if docker exec "$CONTAINER_DB_CONTAINER" pg_dumpall --clean --if-exists --username=postgres 2>>"$LOG_FILE" | gzip >"${CONTAINER_STAGE_DIR}/dump.sql.gz"; then
+            CONTAINER_DUMP_BYTES="$(stat -c %s "${CONTAINER_STAGE_DIR}/dump.sql.gz" 2>/dev/null || echo 0)"
+        else
+            record_failure "pg_dumpall failed — skipping containers backup"
+            CONTAINER_OK=0
+            rm -f "${CONTAINER_STAGE_DIR}/dump.sql.gz"
+        fi
+    fi
+
+    if [ "$CONTAINER_OK" = "1" ]; then
+        log_msg "Creating containers archive: ${CONTAINER_ARCHIVE_FILE}"
+        tar --warning=no-file-changed --ignore-failed-read \
+            "${TAR_COMPRESS[@]}" \
+            --checkpoint=5000 \
+            --checkpoint-action='echo=  ... compressed %u blocks' \
+            -cf "$CONTAINER_ARCHIVE_FILE" \
+            -C / "${CONTAINER_DIR#/}/storage" "${CONTAINER_DIR#/}/public" "${CONTAINER_DIR#/}/shared" \
+            -C "$CONTAINER_STAGE_DIR" dump.sql.gz >>"$LOG_FILE" 2>&1
+        TAR_EXIT=$?
+        if [ "$TAR_EXIT" -gt 1 ]; then
+            record_failure "containers tar exited with code ${TAR_EXIT} — skipping containers backup"
+            CONTAINER_OK=0
+            rm -f "$CONTAINER_ARCHIVE_FILE"
+        fi
+    fi
+
+    # Restart before any further work (incl. integrity check) to minimise downtime.
+    restart_dawarich || record_failure "Dawarich restart failed after containers backup"
+
+    if [ "$CONTAINER_OK" = "1" ]; then
+        if tar "${TAR_COMPRESS[@]}" -tf "$CONTAINER_ARCHIVE_FILE" >/dev/null 2>&1; then
+            log_msg "Containers integrity check passed."
+        else
+            record_failure "integrity check failed for ${CONTAINER_ARCHIVE} — not distributing"
+            CONTAINER_OK=0
+            rm -f "$CONTAINER_ARCHIVE_FILE"
+        fi
+    fi
+
+    if [ "$CONTAINER_OK" = "1" ]; then
+        if [ -d "$PRIMARY_BASE" ]; then
+            log_msg "Moving containers archive to HDD..."
+            mkdir -p "$PRIMARY_HDD"
+            if rsync -ah --remove-source-files "$CONTAINER_ARCHIVE_FILE" "${PRIMARY_HDD}/" >>"$LOG_FILE" 2>&1; then
+                CONTAINER_ARCHIVE_SRC="${PRIMARY_HDD}/${CONTAINER_ARCHIVE}"
+            else
+                record_failure "could not move containers archive to HDD — continuing from temp"
+            fi
+        else
+            log_msg "WARNING: primary HDD not available — uploading containers archive straight from temp."
+        fi
+
+        log_msg "Uploading containers archive to GDrive daily (${GDRIVE_CONT_DAILY})..."
+        rclone_copy "$CONTAINER_ARCHIVE_SRC" "$GDRIVE_CONT_DAILY"
+        log_msg "  [pausing 3s to avoid quota burst]"
+        sleep 3
+
+        log_msg "Pruning GDrive containers daily tier..."
+        for pattern in "${CONTAINER_ARCHIVE_PATTERNS[@]}"; do
+            prune_rclone "$GDRIVE_CONT_DAILY" "$pattern" "$RET_DAILY"
+        done
+
+        log_msg "Pruning local HDD containers archives (>${RET_LOCAL}d)..."
+        for pattern in "${CONTAINER_ARCHIVE_PATTERNS[@]}"; do
+            prune_local "$PRIMARY_HDD" "$pattern" "$RET_LOCAL"
+        done
+
+        for TARGET in "${NODES[@]}"; do
+            [ "$TARGET" = "$NODE" ] && continue
+            log_msg "Pushing containers cross-backup to ${TARGET}..."
+            if rsync -ahq --mkpath --info=stats1 \
+                    "$CONTAINER_ARCHIVE_SRC" "root@${TARGET}:${CROSS_PATH}/${NODE}/" >>"$LOG_FILE" 2>&1; then
+                log_msg "  -> OK"
+            else
+                log_msg "  [WARN] containers cross-backup to ${TARGET} failed (non-fatal)."
+            fi
+        done
+
+        final_size_bytes="$(stat -c %s "$CONTAINER_ARCHIVE_SRC" 2>/dev/null || echo 0)"
+        log_msg "Containers stats | Folders: $(numfmt --to=iec --suffix=B --format='%.1f' "$CONTAINER_SOURCE_BYTES") | Dump: $(numfmt --to=iec --suffix=B --format='%.1f' "$CONTAINER_DUMP_BYTES") | Archive: $(numfmt --to=iec --suffix=B --format='%.1f' "$final_size_bytes")"
+    fi
+    rm -f "${CONTAINER_STAGE_DIR}/dump.sql.gz"
+elif [ -d "$CONTAINER_DIR" ]; then
+    log_msg "Dawarich containers backup skipped: incomplete folders under ${CONTAINER_DIR} (need storage/public/shared)"
 fi
 
 # --- Home Assistant backups ---------------------------------------------------
