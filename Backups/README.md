@@ -111,7 +111,7 @@ gdrive:Backups/ubuntu_backup/Rolling/<node>/monthly
 gdrive:Backups/ubuntu_backup/Rolling/<node>/HA/daily
 gdrive:Backups/ubuntu_backup/Rolling/<node>/HA/weekly
 gdrive:Backups/ubuntu_backup/Rolling/<node>/HA/monthly
-gdrive:Backups/ubuntu_backup/Rolling/<node>/containers/daily   # Dawarich, daily-only (see below)
+gdrive:Backups/ubuntu_backup/Rolling/<node>/dawarich          # Dawarich, daily-only (see below)
 ```
 
 ## Migrating from v1
@@ -163,8 +163,8 @@ Recovery copies live in three places: the local HDD (7d), GDrive tiers, and
 
 ### Dawarich containers archive (summitserver)
 
-`<node>-containers-backup-<date>.txz` (in `PRIMARY_HDD/<node>/`, GDrive
-`containers/daily` only — no weekly/monthly by design, this data needs only a
+`<node>-dawarich-backup-<date>.txz` (in `PRIMARY_HDD/<node>/`, GDrive
+`dawarich/` only — no weekly/monthly by design, this data needs only a
 short tail — and `cross_backups/<node>/`). It contains `storage/`, `public/`
 and `shared/` (Redis) from `/home/arrrghhh/.dawarich/` plus a `dump.sql.gz`
 (`pg_dumpall`, per Dawarich's

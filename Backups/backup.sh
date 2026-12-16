@@ -63,9 +63,13 @@ GDRIVE_MONTHLY="${GDRIVE_ROOT}/monthly"
 GDRIVE_HA_DAILY="${GDRIVE_ROOT}/HA/daily"
 GDRIVE_HA_WEEKLY="${GDRIVE_ROOT}/HA/weekly"
 GDRIVE_HA_MONTHLY="${GDRIVE_ROOT}/HA/monthly"
-# Containers tier is intentionally daily-only (short retention: see the
-# containers section below) — no weekly/monthly promotion for this data.
-GDRIVE_CONT_DAILY="${GDRIVE_ROOT}/containers/daily"
+# Dawarich tier is intentionally daily-only (short retention: see the
+# containers section below) — no weekly/monthly promotion for this data,
+# and no daily subfolder.
+GDRIVE_DAWARICH="${GDRIVE_ROOT}/dawarich"
+# Legacy tier from the brief "containers" naming; pruned (RET_DAILY) so
+# pre-rename archives age out automatically. Harmless once empty/missing.
+GDRIVE_DAWARICH_LEGACY="${GDRIVE_ROOT}/containers/daily"
 
 # Retention windows. Ages apply to the *contents* of each tier folder and map
 # to Daily x7 / Weekly x4 / Monthly x12. Age-based (not count-based) pruning
@@ -199,9 +203,10 @@ ARCHIVE_SRC="${ARCHIVE_FILE}"
 # main-archive pruning can never match it (and vice versa), across all
 # compression formats as above.
 CONTAINER_ARCHIVE_PATTERNS=(
-    "${NODE}-containers-backup-*.tgz" "${NODE}-containers-backup-*.txz" "${NODE}-containers-backup-*.tzst"
+    "${NODE}-dawarich-backup-*.tgz" "${NODE}-dawarich-backup-*.txz" "${NODE}-dawarich-backup-*.tzst"
+    "${NODE}-containers-backup-*.tgz" "${NODE}-containers-backup-*.txz" "${NODE}-containers-backup-*.tzst"  # legacy name, prunes out old HDD copies
 )
-CONTAINER_ARCHIVE="${NODE}-containers-backup-${DATE}.${ARCHIVE_EXT}"
+CONTAINER_ARCHIVE="${NODE}-dawarich-backup-${DATE}.${ARCHIVE_EXT}"
 CONTAINER_ARCHIVE_FILE="${LOCAL_TEMP}/${CONTAINER_ARCHIVE}"
 CONTAINER_ARCHIVE_SRC="${CONTAINER_ARCHIVE_FILE}"
 DAWARICH_STOPPED=0
@@ -596,14 +601,18 @@ if [ -d "${CONTAINER_DIR}/storage" ] && [ -d "${CONTAINER_DIR}/public" ] && [ -d
             log_msg "WARNING: primary HDD not available — uploading containers archive straight from temp."
         fi
 
-        log_msg "Uploading containers archive to GDrive daily (${GDRIVE_CONT_DAILY})..."
-        rclone_copy "$CONTAINER_ARCHIVE_SRC" "$GDRIVE_CONT_DAILY"
+        log_msg "Uploading Dawarich archive to GDrive (${GDRIVE_DAWARICH})..."
+        rclone_copy "$CONTAINER_ARCHIVE_SRC" "$GDRIVE_DAWARICH"
         log_msg "  [pausing 3s to avoid quota burst]"
         sleep 3
 
-        log_msg "Pruning GDrive containers daily tier..."
+        log_msg "Pruning GDrive Dawarich tier (>${RET_DAILY})..."
         for pattern in "${CONTAINER_ARCHIVE_PATTERNS[@]}"; do
-            prune_rclone "$GDRIVE_CONT_DAILY" "$pattern" "$RET_DAILY"
+            prune_rclone "$GDRIVE_DAWARICH" "$pattern" "$RET_DAILY"
+        done
+        log_msg "Pruning legacy GDrive containers tier (>${RET_DAILY})..."
+        for pattern in "${CONTAINER_ARCHIVE_PATTERNS[@]}"; do
+            prune_rclone "$GDRIVE_DAWARICH_LEGACY" "$pattern" "$RET_DAILY"
         done
 
         log_msg "Pruning local HDD containers archives (>${RET_LOCAL}d)..."
